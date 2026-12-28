@@ -2368,6 +2368,14 @@ end
 -- ============================================================================
 -- Boot
 -- ============================================================================
+-- Auto-executors can fire during the loading screen before LocalPlayer exists.
+-- Without it there is no PlayerGui to parent into and no CharacterAdded to bind.
+local bootWait = 0
+while not Players.LocalPlayer and bootWait < 15 do
+    task.wait(0.25)
+    bootWait = bootWait + 0.25
+end
+
 State.destroyed = false
 loadConfig()
 sanitizeConfig()
@@ -2383,10 +2391,25 @@ State.uiRefresh = function()
     if State.ui then pcall(UI.refreshStart) end
 end
 
+-- If the first UI build missed its parent (LocalPlayer/PlayerGui arrived late),
+-- the next character spawn rebuilds it; UI.build is idempotent and clears old copies.
+local function onCharacter(char)
+    bindCharacter(char)
+    if not UI.gui then
+        local okB, errB = pcall(UI.build)
+        if not okB then
+            warn("[BF-Autofarm] UI build failed: " .. tostring(errB))
+        else
+            pcall(UI.refreshAll)
+            pcall(UI.refreshStart)
+        end
+    end
+end
+
 local lp = Players.LocalPlayer
 if lp then
-    State.persistentConnections[#State.persistentConnections + 1] = lp.CharacterAdded:Connect(bindCharacter)
-    if lp.Character then bindCharacter(lp.Character) end
+    State.persistentConnections[#State.persistentConnections + 1] = lp.CharacterAdded:Connect(onCharacter)
+    if lp.Character then onCharacter(lp.Character) end
     State.persistentConnections[#State.persistentConnections + 1] = lp.AncestryChanged:Connect(function(_, parent)
         if parent == nil then scheduleRejoin("LocalPlayer removed") end
     end)
@@ -2400,8 +2423,7 @@ if lp then
         end)
     end
 else
-    warn("[BF-Autofarm] LocalPlayer is nil at boot — waiting for rejoin logic")
-    scheduleRejoin("LocalPlayer nil at boot")
+    warn("[BF-Autofarm] LocalPlayer is nil at boot — script stays loaded, re-inject after joining a server")
 end
 
 State.persistentConnections[#State.persistentConnections + 1] = Players.PlayerRemoving:Connect(function(player)
